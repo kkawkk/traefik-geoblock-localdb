@@ -443,3 +443,35 @@ func TestSanitizeForLog(t *testing.T) {
 		t.Errorf("control characters survived: %q", got)
 	}
 }
+
+// Clients must not be able to smuggle our headers in under another spelling
+// that a CGI-style backend would map to the same variable.
+func TestForgedHeaderVariantsStripped(t *testing.T) {
+	cfg := CreateConfig()
+	cfg.BlockedCountries = []string{"RU"}
+	cfg.CountryHeader = "X-Geoblock-Country"
+	cfg.ASNHeader = "X-Geoblock-ASN"
+	var seen http.Header
+	g, req := testMiddleware(t, cfg)
+	g.next = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		seen = r.Header.Clone()
+		rw.WriteHeader(http.StatusOK)
+	})
+	req.RemoteAddr = "192.168.1.10:1" // private: no country, so nothing is set
+	req.Header["X_Geoblock_Country"] = []string{"US"}
+	req.Header["x-geoblock-country"] = []string{"US"}
+	req.Header["X-GEOBLOCK_ASN"] = []string{"AS1"}
+	req.Header["X_geoblock_reason"] = []string{"ip_allowed"}
+	req.Header.Set("X-Geoblock-Countryx", "keep") // different header
+	if rec := serve(g, req); rec.Code != 200 {
+		t.Fatalf("got %d", rec.Code)
+	}
+	for k := range seen {
+		if n := normalizeHeaderName(k); n == "x-geoblock-country" || n == "x-geoblock-asn" || n == "x-geoblock-reason" {
+			t.Errorf("forged header %q reached the backend", k)
+		}
+	}
+	if seen.Get("X-Geoblock-Countryx") != "keep" {
+		t.Error("unrelated header was removed")
+	}
+}

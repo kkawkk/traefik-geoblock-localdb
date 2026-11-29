@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/netip"
 	"testing"
+	"time"
 )
 
 // ---- a minimal MMDB writer, for tests only -----------------------------------
@@ -316,5 +317,59 @@ func TestDecoderLongStrings(t *testing.T) {
 		if err != nil || v != s || next != uint(len(enc)) {
 			t.Errorf("len %d: err=%v next=%d", n, err, next)
 		}
+	}
+}
+
+// Country values from the database must be two letters; anything else
+// (which would end up in headers and logs) is treated as unknown.
+func TestCountryCodeValidated(t *testing.T) {
+	db, err := openMMDB(buildTestMMDB(t, []testEntry{
+		{prefix: "1.0.0.0/8", country: "us"},
+		{prefix: "2.0.0.0/8", country: "U\r\nInjected: yes"},
+		{prefix: "3.0.0.0/8", country: "USA"},
+		{prefix: "4.0.0.0/8", country: "1A"},
+		{prefix: "6.0.0.0/8", country: "", layout: "ipinfo"},
+	}, 24))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ip, want := range map[string]string{"1.1.1.1": "US", "2.1.1.1": "", "3.1.1.1": "", "4.1.1.1": "", "6.1.1.1": ""} {
+		got, err := db.lookupCountry(netip.MustParseAddr(ip))
+		if err != nil || got != want {
+			t.Errorf("%s: got %q err=%v, want %q", ip, got, err, want)
+		}
+	}
+}
+
+// A hostile file can make values point at shared values: an array of eight
+// pointers to an array of eight pointers to ... decodes 8^depth values from
+// a few hundred bytes, well within the nesting limit. The decoder must give up instead of spinning.
+func TestDecoderPointerBomb(t *testing.T) {
+	buf := encString("leaf")
+	prev := 0
+	for i := 0; i < 15; i++ { // 15 levels of 8 pointers: 8^15 values
+		off := len(buf)
+		buf = append(buf, encCtrl(mmdbArray, 8)...)
+		for j := 0; j < 8; j++ {
+			buf = append(buf, encPointer(prev)...)
+		}
+		prev = off
+	}
+	done := make(chan error, 1)
+	go func() {
+		d := &mmdbDecoder{buf: buf}
+		_, _, err := d.decode(uint(prev), 0)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("pointer bomb decoded without error")
+		}
+		if testing.Verbose() {
+			t.Logf("err: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("pointer bomb: decoder did not give up")
 	}
 }

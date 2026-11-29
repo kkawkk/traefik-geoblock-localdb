@@ -27,6 +27,7 @@ var metadataMarker = []byte("\xab\xcd\xefMaxMind.com")
 const (
 	maxMetadataSize = 128 * 1024 // the spec bounds the metadata section to 128 KiB
 	maxDecodeDepth  = 32         // nesting limit for maps/arrays
+	maxDecodeSteps  = 1 << 16    // values one decoder may visit (pointer bombs)
 	maxCacheEntries = 16384      // lookup cache size; flushed when full
 )
 
@@ -298,7 +299,7 @@ func (r *mmdbReader) lookup(ip netip.Addr) (geoInfo, error) {
 		return g, err
 	}
 	if s, ok := v.(string); ok {
-		g.Country = strings.ToUpper(s)
+		g.Country = validCountry(s)
 	}
 
 	if v, err = first(asnPaths); err != nil {
@@ -322,6 +323,20 @@ func (r *mmdbReader) lookup(ip netip.Addr) (geoInfo, error) {
 	return g, nil
 }
 
+// validCountry returns s upper-cased if it is a two-letter code, otherwise
+// "" (unknown). Database text ends up in headers and logs, so anything else
+// is rejected rather than passed on.
+func validCountry(s string) string {
+	if len(s) != 2 {
+		return ""
+	}
+	s = strings.ToUpper(s)
+	if s[0] < 'A' || s[0] > 'Z' || s[1] < 'A' || s[1] > 'Z' {
+		return ""
+	}
+	return s
+}
+
 // lookupCountry returns the country code for ip, or "" if unknown.
 func (r *mmdbReader) lookupCountry(ip netip.Addr) (string, error) {
 	g, err := r.lookup(ip)
@@ -331,6 +346,19 @@ func (r *mmdbReader) lookupCountry(ip netip.Addr) (string, error) {
 // mmdbDecoder decodes values from a data (or metadata) section.
 type mmdbDecoder struct {
 	buf []byte
+	// steps counts the values visited. Pointers let a hostile file reuse
+	// one value many times (8 pointers per level, 15 levels = 8^15 values
+	// from a few hundred bytes), so depth alone does not bound the work.
+	steps int
+}
+
+// step charges one visited value against the budget.
+func (d *mmdbDecoder) step() error {
+	d.steps++
+	if d.steps > maxDecodeSteps {
+		return errors.New("mmdb: corrupt database (decode limit exceeded)")
+	}
+	return nil
 }
 
 // ctrl decodes a control byte (and size / extended type bytes) at off. For
@@ -418,6 +446,9 @@ func (d *mmdbDecoder) resolve(off uint) (uint, error) {
 func (d *mmdbDecoder) skip(off uint, depth int) (uint, error) {
 	if depth > maxDecodeDepth {
 		return 0, errCorrupt
+	}
+	if err := d.step(); err != nil {
+		return 0, err
 	}
 	typ, size, next, err := d.ctrl(off)
 	if err != nil {
@@ -508,6 +539,9 @@ func (d *mmdbDecoder) lookupPath(off uint, path []string) (interface{}, error) {
 func (d *mmdbDecoder) decode(off uint, depth int) (interface{}, uint, error) {
 	if depth > maxDecodeDepth {
 		return nil, 0, errCorrupt
+	}
+	if err := d.step(); err != nil {
+		return nil, 0, err
 	}
 	typ, size, next, err := d.ctrl(off)
 	if err != nil {

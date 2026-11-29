@@ -60,10 +60,23 @@ const (
 	cacheFileMeta      = ".json"
 )
 
-// probeIP must resolve without error in a freshly downloaded database before
-// it replaces the current one. It is a public anycast address present in
-// every country database.
-var probeIP = netip.MustParseAddr("1.1.1.1")
+// probeIPs are well-known public resolvers (Cloudflare, Google). Before a
+// database is used, each of them must resolve to a country (country
+// database) or an ASN (ASN database). A file that parses but carries no
+// usable data, such as a wrong or truncated upstream file, would otherwise
+// make every client "unknown" and, with defaultAction allow, let everyone in.
+var probeIPs = []netip.Addr{
+	netip.MustParseAddr("1.1.1.1"),
+	netip.MustParseAddr("8.8.8.8"),
+}
+
+// dbKind says what a database is used for, which decides how it is checked.
+type dbKind int
+
+const (
+	kindCountry dbKind = iota
+	kindASN
+)
 
 // sourceConfig describes where the database comes from.
 type sourceConfig struct {
@@ -72,13 +85,15 @@ type sourceConfig struct {
 	CacheDir  string        // where downloads are stored
 	Interval  time.Duration // how often to check for a new database
 	MaxDBSize int64         // decompressed size limit
+	Kind      dbKind        // country (default) or ASN database
 }
 
 func (c sourceConfig) key() string {
+	k := fmt.Sprintf("%d|", c.Kind)
 	if c.File != "" {
-		return "file:" + c.File
+		return k + "file:" + c.File
 	}
-	return "url:" + c.URL + "|" + c.CacheDir
+	return k + "url:" + c.URL + "|" + c.CacheDir
 }
 
 // dbSource owns one database and keeps it up to date. Sources are shared by
@@ -194,7 +209,7 @@ func (s *dbSource) loadFile(path string) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	db, err := readDatabase(path, s.config().MaxDBSize)
+	db, err := readDatabase(path, s.config().MaxDBSize, s.config().Kind)
 	if err != nil {
 		return fi.ModTime(), err
 	}
@@ -261,7 +276,7 @@ func (s *dbSource) loadCache() (*mmdbReader, cacheMeta, error) {
 	if _, err := os.Stat(dbPath); errors.Is(err, os.ErrNotExist) {
 		return nil, meta, nil
 	}
-	db, err := readDatabase(dbPath, s.config().MaxDBSize)
+	db, err := readDatabase(dbPath, s.config().MaxDBSize, s.config().Kind)
 	return db, meta, err
 }
 
@@ -376,7 +391,7 @@ func (s *dbSource) fetch(ctx context.Context, u string, meta cacheMeta) (bool, e
 
 	// Validate before installing: a broken or hostile file must never
 	// replace a working database.
-	db, err := readDatabase(tmpName, cfg.MaxDBSize)
+	db, err := readDatabase(tmpName, cfg.MaxDBSize, cfg.Kind)
 	if err != nil {
 		return false, fmt.Errorf("downloaded file is not a usable database: %w", err)
 	}
@@ -448,7 +463,7 @@ func (l *limitReader) Read(p []byte) (int, error) {
 }
 
 // readDatabase loads and validates a database file.
-func readDatabase(path string, maxSize int64) (*mmdbReader, error) {
+func readDatabase(path string, maxSize int64, kind dbKind) (*mmdbReader, error) {
 	fi, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -464,10 +479,27 @@ func readDatabase(path string, maxSize int64) (*mmdbReader, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.lookupCountry(probeIP); err != nil {
-		return nil, fmt.Errorf("test lookup failed: %w", err)
+	if err := checkDatabase(db, kind); err != nil {
+		return nil, err
 	}
 	return db, nil
+}
+
+// checkDatabase verifies that db has the data the plugin needs.
+func checkDatabase(db *mmdbReader, kind dbKind) error {
+	for _, ip := range probeIPs {
+		info, err := db.lookup(ip)
+		if err != nil {
+			return fmt.Errorf("test lookup of %s failed: %w", ip, err)
+		}
+		if kind == kindASN && info.ASN == 0 {
+			return fmt.Errorf("test lookup of %s found no ASN; is this an ASN database?", ip)
+		}
+		if kind == kindCountry && info.Country == "" {
+			return fmt.Errorf("test lookup of %s found no country; is this a country database?", ip)
+		}
+	}
+	return nil
 }
 
 // resolveURLs expands {YYYY} and {MM} for the current month and, as a

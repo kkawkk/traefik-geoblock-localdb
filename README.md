@@ -41,7 +41,7 @@ experimental:
   plugins:
     geoblock:
       moduleName: github.com/kkawkk/traefik-geoblock-localdb
-      version: v1.0.1
+      version: v1.0.2
 ```
 
 ## Usage
@@ -102,7 +102,7 @@ experimental:
   plugins:
     geoblock:
       moduleName: github.com/kkawkk/traefik-geoblock-localdb
-      version: v1.0.1
+      version: v1.0.2
 
 entryPoints:
   websecure:
@@ -313,9 +313,13 @@ about the client to the **request**, for allowed *and* blocked requests:
 
 - allowed requests carry them to your backend (useful for analytics or app logic);
 - blocked requests aren't forwarded, but Traefik's access log can still record them;
-- client-supplied copies are always removed, so they can't be forged;
+- client-supplied copies are always removed, so they can't be forged. That
+  includes other spellings such as `X_Geoblock_Country` or
+  `x-geoblock-country`, which CGI-style backends (PHP, some WSGI servers) would
+  otherwise treat as the same header;
 - values from the database are stripped of control characters and capped at
-  128 characters before going into a header;
+  128 characters before going into a header; country codes that aren't two
+  letters are treated as unknown;
 - private addresses get no enrichment headers.
 
 ```yaml
@@ -422,14 +426,19 @@ first start.
 - On startup, a cached database loads from disk straight away. Downloads
   happen in the background and never delay requests.
 - Downloads are https-only (redirects to http are refused), size-limited,
-  decompressed into a temporary file, parsed and test-queried. Only then is
-  the file atomically renamed into place and swapped in. On failure the
-  current database stays and the download is retried after an hour.
+  decompressed into a temporary file, parsed and test-queried. The test
+  queries look up well-known public resolvers (1.1.1.1 and 8.8.8.8), which
+  must resolve to a country (or, for `asnDatabaseURL`, an ASN). This catches
+  an empty or wrong file, such as an ASN database given as `databaseURL`.
+  Only then is the file atomically renamed into place and swapped in. On
+  failure the current database stays and the download is retried after an
+  hour. A local `databaseFile` gets the same checks on every reload.
 
 ## Development
 
 ```sh
 make lint test test-yaegi   # Yaegi is the interpreter Traefik runs plugins in
+go test -run '^$' -fuzz '^FuzzOpenMMDB$' -fuzztime 60s   # also FuzzClientIP
 GEOBLOCK_TEST_DB=dbip-country-lite-2026-11.mmdb.gz go test -run TestRealDatabase -v
 ```
 

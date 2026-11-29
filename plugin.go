@@ -134,6 +134,7 @@ type GeoBlock struct {
 	asnHeader        string
 	asOrgHeader      string
 	reasonHeader     string
+	ownHeaders       map[string]bool // normalized names of the headers above
 	statusCode       int
 	blockedBody      []byte
 	failOpen         bool
@@ -232,6 +233,13 @@ func buildMiddleware(next http.Handler, cfg *Config, name string) (*GeoBlock, so
 		}
 	}
 
+	g.ownHeaders = map[string]bool{}
+	for _, h := range []string{g.countryHeader, g.asnHeader, g.asOrgHeader, g.reasonHeader} {
+		if h != "" {
+			g.ownHeaders[normalizeHeaderName(h)] = true
+		}
+	}
+
 	// Database source.
 	maxMB := cfg.MaxDatabaseSizeMB
 	if maxMB <= 0 {
@@ -260,7 +268,7 @@ func buildMiddleware(next http.Handler, cfg *Config, name string) (*GeoBlock, so
 		return nil, sc, asn, fmt.Errorf("databaseURL: %w", err)
 	}
 	if cfg.ASNDatabaseFile != "" || strings.TrimSpace(cfg.ASNDatabaseURL) != "" {
-		a := sourceConfig{Interval: sc.Interval, MaxDBSize: sc.MaxDBSize}
+		a := sourceConfig{Interval: sc.Interval, MaxDBSize: sc.MaxDBSize, Kind: kindASN}
 		if err := a.setLocation(cfg.ASNDatabaseFile, strings.TrimSpace(cfg.ASNDatabaseURL), cacheDir); err != nil {
 			return nil, sc, asn, fmt.Errorf("asnDatabaseURL: %w", err)
 		}
@@ -308,13 +316,7 @@ const (
 
 // ServeHTTP implements http.Handler.
 func (g *GeoBlock) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
-	// Strip client-supplied copies of our headers, so neither the backend
-	// nor the access log can be fed forged values.
-	for _, h := range []string{g.countryHeader, g.asnHeader, g.asOrgHeader, g.reasonHeader} {
-		if h != "" {
-			req.Header.Del(h)
-		}
-	}
+	g.stripOwnHeaders(req.Header)
 
 	ip, err := g.clientIP(req)
 	if err != nil {
@@ -329,6 +331,31 @@ func (g *GeoBlock) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 		return
 	}
 	g.next.ServeHTTP(rw, req)
+}
+
+// stripOwnHeaders removes client-supplied copies of our headers, so neither
+// the backend nor the access log can be fed forged values. Spellings with
+// "_" instead of "-" (X_Geoblock_Country) and any letter case are removed
+// too: Go keeps them as separate headers, but CGI-style backends (PHP, some
+// WSGI servers) turn both into the same HTTP_X_GEOBLOCK_COUNTRY variable.
+func (g *GeoBlock) stripOwnHeaders(h http.Header) {
+	if len(g.ownHeaders) == 0 {
+		return
+	}
+	var forged []string
+	for k := range h {
+		if g.ownHeaders[normalizeHeaderName(k)] {
+			forged = append(forged, k)
+		}
+	}
+	for _, k := range forged {
+		delete(h, k)
+	}
+}
+
+// normalizeHeaderName folds case and treats "_" like "-".
+func normalizeHeaderName(s string) string {
+	return strings.ReplaceAll(strings.ToLower(s), "_", "-")
 }
 
 // decide applies the rules to ip. It returns whether the request is allowed,

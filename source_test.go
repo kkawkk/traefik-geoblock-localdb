@@ -129,7 +129,11 @@ func TestDownloadMonthlyWithFallback(t *testing.T) {
 	// Next day: November is out and gets installed; October is not asked
 	// for again.
 	f.mu.Lock()
-	f.files["/db-2026-11.mmdb.gz"] = gz(t, buildTestMMDB(t, []testEntry{{prefix: "5.0.0.0/8", country: "AT"}}, 24))
+	f.files["/db-2026-11.mmdb.gz"] = gz(t, buildTestMMDB(t, []testEntry{
+		{prefix: "1.1.1.0/24", country: "AU"},
+		{prefix: "5.0.0.0/8", country: "AT"},
+		{prefix: "8.8.8.0/24", country: "US"},
+	}, 24))
 	f.mu.Unlock()
 	s2.now = func() time.Time { return now.Add(25 * time.Hour) }
 	s2.update(context.Background())
@@ -188,7 +192,7 @@ func TestBadDownloadKeepsWorkingDatabase(t *testing.T) {
 				t.Errorf("working database replaced: %q", got)
 			}
 			dbPath, _ := s.cachePaths()
-			if _, err := readDatabase(dbPath, 64<<20); err != nil {
+			if _, err := readDatabase(dbPath, 64<<20, kindCountry); err != nil {
 				t.Errorf("cached file damaged: %v", err)
 			}
 			leftovers, _ := filepath.Glob(filepath.Join(s.cfg.CacheDir, ".download-*"))
@@ -323,4 +327,55 @@ func TestRealDatabase(t *testing.T) {
 		_, _ = db.lookupCountry(ip)
 	}
 	t.Logf("lookup: %v per call", time.Since(start)/2000)
+}
+
+// A database must resolve well-known public IPs before it is used.
+func TestDatabaseWithoutDataIsRejected(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, entries []testEntry) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, buildTestMMDB(t, entries, 24), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	noProbes := write("noprobes.mmdb", []testEntry{{prefix: "5.0.0.0/8", country: "DE"}})
+	oneProbe := write("oneprobe.mmdb", []testEntry{{prefix: "1.1.1.0/24", country: "AU"}})
+	countries := write("country.mmdb", testEntries)
+	asn := write("asn.mmdb", []testEntry{
+		{prefix: "1.1.1.0/24", country: "Cloudflare", layout: "asn"},
+		{prefix: "8.8.8.0/24", country: "Google", layout: "asn"},
+	})
+
+	cases := []struct {
+		path string
+		kind dbKind
+		ok   bool
+	}{
+		{noProbes, kindCountry, false},
+		{oneProbe, kindCountry, false},
+		{countries, kindCountry, true},
+		{countries, kindASN, false}, // country database configured as ASN database
+		{asn, kindASN, true},
+		{asn, kindCountry, false}, // ASN database configured as country database
+	}
+	for _, c := range cases {
+		_, err := readDatabase(c.path, 64<<20, c.kind)
+		if (err == nil) != c.ok {
+			t.Errorf("%s kind=%d: err=%v, want ok=%v", filepath.Base(c.path), c.kind, err, c.ok)
+		}
+	}
+
+	// A download without usable data never replaces the working database.
+	f, srv := newFake(t, map[string][]byte{"/latest.mmdb": buildTestMMDB(t, testEntries, 24)})
+	s := testDownloadSource(t, srv, "/latest.mmdb", time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
+	s.update(context.Background())
+	f.mu.Lock()
+	f.files["/latest.mmdb"] = buildTestMMDB(t, []testEntry{{prefix: "5.0.0.0/8", country: "AT"}}, 24)
+	f.mu.Unlock()
+	s.now = func() time.Time { return time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC) }
+	s.update(context.Background())
+	if got := country(t, s, "5.1.1.1"); got != "DE" {
+		t.Errorf("country = %q, want DE (empty download must be refused)", got)
+	}
 }
