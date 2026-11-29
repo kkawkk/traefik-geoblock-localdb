@@ -41,7 +41,7 @@ experimental:
   plugins:
     geoblock:
       moduleName: github.com/kkawkk/traefik-geoblock-localdb
-      version: v1.0.0
+      version: v1.0.1
 ```
 
 ## Usage
