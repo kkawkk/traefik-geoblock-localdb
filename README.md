@@ -86,6 +86,161 @@ labels:
   - traefik.http.routers.myapp.middlewares=geoblock
 ```
 
+### Full example
+
+Every option, with comments. Each one is tagged:
+
+- `[required]`: must be set. Only `defaultAction` is.
+- `[optional, default: …]`: can be deleted; the default is what you get without it.
+
+Lines commented out with `#` are alternatives to the line above them.
+
+Static configuration (`traefik.yml`):
+
+```yaml
+experimental:
+  plugins:
+    geoblock:
+      moduleName: github.com/kkawkk/traefik-geoblock-localdb
+      version: v1.0.1
+
+entryPoints:
+  websecure:
+    address: ":443"
+    # [optional] Only if Traefik sits behind a proxy/CDN: let Traefik keep
+    # their X-Forwarded-For. Use the same ranges as trustedProxies below.
+    forwardedHeaders:
+      trustedIPs: ["10.0.0.0/8"]
+
+# [optional] Record the plugin's decision and enrichment in the access log.
+accessLog:
+  format: json
+  fields:
+    headers:
+      defaultMode: drop
+      names:
+        X-Geoblock-Reason: keep
+        X-Geoblock-Country: keep
+        X-Geoblock-ASN: keep
+        X-Geoblock-AS-Org: keep
+```
+
+Dynamic configuration:
+
+```yaml
+http:
+  middlewares:
+    geoblock:
+      plugin:
+        geoblock:
+          # ---- Rules -------------------------------------------------------
+
+          # [required] "block": block everyone except allowedCountries.
+          #            "allow": allow everyone except blockedCountries.
+          # Also applies to public IPs the database has no country for.
+          defaultAction: block
+
+          # [optional, default: none] ISO 3166-1 alpha-2 codes. Both lists
+          # may be set; defaultAction decides which one is used.
+          allowedCountries: [US, CA]          # used when defaultAction: block
+          blockedCountries: [KP, IR]          # used when defaultAction: allow
+
+          # [optional, default: none] IPs or CIDRs that override the country
+          # rules. If an address matches both lists, the more specific prefix
+          # wins; a tie blocks.
+          allowedIPs:
+            - 203.0.113.10                    # e.g. your monitoring service
+            - 2001:db8:1234::/48
+          blockedIPs:
+            - 198.51.100.0/24
+
+          # [optional, default: true] Allow private, loopback, link-local and
+          # CGNAT addresses (health checks, internal clients). They have no
+          # country.
+          allowPrivate: true
+
+          # ---- Client IP ---------------------------------------------------
+
+          # [optional, default: none] Proxies in front of Traefik (load
+          # balancer, CDN). Only when the TCP peer is one of these is
+          # clientIPHeader trusted. Leave unset if clients connect to Traefik
+          # directly. Never use 0.0.0.0/0.
+          trustedProxies:
+            - 10.0.0.0/8
+          # [optional, default: X-Forwarded-For] Header with the real client
+          # IP, read only from trusted proxies. X-Forwarded-For: right-most
+          # untrusted address is used. Single-value headers such as
+          # CF-Connecting-IP also work.
+          clientIPHeader: X-Forwarded-For
+
+          # ---- Headers for the access log and backends ----------------------
+          # Set on the request (never sent to the client). Client-supplied
+          # copies are always removed.
+
+          # [optional, default: X-Geoblock-Reason] Why a request was blocked,
+          # e.g. "country_not_allowed country=US ip=192.0.2.1". "-" disables it.
+          reasonHeader: X-Geoblock-Reason
+          # [optional, default: off] Enrichment on allowed and blocked
+          # requests. Set a header name to enable each one.
+          countryHeader: X-Geoblock-Country   # e.g. "US"
+          asnHeader: X-Geoblock-ASN           # e.g. "AS15169" (needs ASN data)
+          asOrgHeader: X-Geoblock-AS-Org      # e.g. "Google LLC" (needs ASN data)
+
+          # ---- Blocked response ----------------------------------------------
+
+          # [optional, default: 403] Status code for blocked requests.
+          blockedStatusCode: 403
+          # [optional, default: empty] Plain-text body (max 4096 bytes). Empty
+          # sends only the status code, so Traefik's errors middleware can
+          # serve a custom page.
+          blockedBody: "Access from your region is not available. IP geolocation by DB-IP (https://db-ip.com)"
+
+          # [optional, default: false] Let requests through while no database
+          # is loaded yet (only before the very first download finishes).
+          failOpen: false
+          # [optional, default: false] Also write each blocked request to
+          # Traefik's log (INF line).
+          logBlocked: false
+
+          # ---- Databases -----------------------------------------------------
+
+          # [optional, default: the DB-IP Country Lite URL below] Country
+          # database, downloaded and refreshed automatically. {YYYY} and {MM}
+          # expand to the current year and month; until the new month is
+          # published, the previous one is used.
+          databaseURL: "https://download.db-ip.com/free/dbip-country-lite-{YYYY}-{MM}.mmdb.gz"
+          # [optional, default: none] Alternative: a local MMDB file you manage
+          # yourself (disables downloads for the country database; reloaded
+          # when the file changes).
+          # databaseFile: /data/geoip/country.mmdb
+
+          # [optional, default: none] ASN database, for asnHeader / asOrgHeader.
+          # Without it, ASN data comes from the country database if it has
+          # any (IPinfo Lite does).
+          asnDatabaseURL: "https://download.db-ip.com/free/dbip-asn-lite-{YYYY}-{MM}.mmdb.gz"
+          # [optional, default: none] Alternative: a local ASN MMDB file.
+          # asnDatabaseFile: /data/geoip/asn.mmdb
+
+          # [optional, default: $TMPDIR/traefik-geoblock-localdb] Where
+          # downloads are stored. Mount a volume here so restarts don't need
+          # a new download.
+          cacheDir: /data/geoblock
+          # [optional, default: 7d] How often to check for a new database ("d"
+          # or Go durations like "12h"; minimum 1h). Month-stamped files are
+          # never fetched twice.
+          updateInterval: 7d
+          # [optional, default: 256] Size limit for a decompressed database,
+          # in MB.
+          maxDatabaseSizeMB: 256
+
+  routers:
+    myapp:
+      rule: Host(`example.com`)
+      entryPoints: [websecure]
+      middlewares: [geoblock]
+      service: myapp
+```
+
 ### All options
 
 | Option | Default | Description |
