@@ -1,0 +1,14 @@
+# Keeps GitHub Actions and Go modules up to date by opening pull requests.
+# The plugin itself has no third-party Go dependencies; the gomod entry
+# catches any that get added.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly

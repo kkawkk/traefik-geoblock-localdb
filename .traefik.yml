@@ -1,0 +1,16 @@
+displayName: GeoBlock (local DB)
+type: middleware
+import: github.com/kkawkk/traefik-geoblock-localdb
+summary: >-
+  Allow or block requests by country using a local, self-updating MMDB
+  database (DB-IP Country Lite by default). No external API call per request.
+  IP geolocation by DB-IP (https://db-ip.com).
+testData:
+  defaultAction: block
+  allowedCountries:
+    - US
+    - CA
+  blockedIPs:
+    - 192.0.2.0/24
+  allowPrivate: true
+  failOpen: true

@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_call:          # reused by the release workflow
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
+
+env:
+  YAEGI_VERSION: v0.16.3         # the interpreter Traefik embeds
+  STATICCHECK_VERSION: v0.8.2
+  GOSEC_VERSION: v2.30.0
+  GOVULNCHECK_VERSION: v1.10.0
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -d . && false)
+      - name: go vet
+        run: go vet ./...
+      - name: Standard library only
+        run: ./.github/check-stdlib.sh
+      - name: staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION} ./...
+      - name: gosec
+        run: go run github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION} ./...
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} ./...
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+      - name: Unit tests (race detector)
+        run: go test -race -count=1 -cover ./...
+
+  test-yaegi:
+    # Traefik interprets plugins with Yaegi; code that compiles fine can still
+    # fail there, so the whole suite also runs interpreted.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+      - name: Tests under Yaegi
+        run: make test-yaegi YAEGI_VERSION=${YAEGI_VERSION}

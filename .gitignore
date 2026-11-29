@@ -1,0 +1,6 @@
+# test databases and local Traefik runs
+*.mmdb
+*.mmdb.gz
+/dev/
+.idea/
+.vscode/
