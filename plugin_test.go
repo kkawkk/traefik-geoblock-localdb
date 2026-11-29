@@ -415,6 +415,29 @@ func TestParseInterval(t *testing.T) {
 	}
 }
 
+func TestBlockedLogLineCannotBeForged(t *testing.T) {
+	var buf strings.Builder
+	old := infoLog.Writer()
+	infoLog.SetOutput(&buf)
+	defer infoLog.SetOutput(old)
+
+	cfg := CreateConfig()
+	cfg.DefaultAction = "block"
+	cfg.LogBlocked = true
+	cfg.TrustedProxies = []string{"10.0.0.0/8"}
+	g, req := testMiddleware(t, cfg)
+	req.RemoteAddr = "10.0.0.1:1"
+	req.Host = "evil\r\n2026-01-01T00:00:00Z INF forged entry"
+	req.URL.Path = "/a\nforged"
+	req.Header.Set("X-Forwarded-For", "1.2.3.4\nINF forged")
+	serve(g, req)
+
+	out := buf.String()
+	if strings.Count(out, "\n") != 1 || strings.Contains(out, "\r") {
+		t.Errorf("log output spans several lines: %q", out)
+	}
+}
+
 func TestSanitizeForLog(t *testing.T) {
 	if got := sanitizeForLog("/a\nFAKE LOG LINE\r"); strings.ContainsAny(got, "\r\n") {
 		t.Errorf("control characters survived: %q", got)

@@ -429,10 +429,14 @@ func (g *GeoBlock) block(rw http.ResponseWriter, req *http.Request, ip netip.Add
 		if detail != "" {
 			summary += " (" + sanitizeForLog(detail) + ")"
 		}
-		// #nosec G706 -- every request-derived value passes through sanitizeForLog;
-		// country comes from the database and ip is a parsed netip.Addr.
-		infoLog.Printf("geoblock-localdb %s: blocked %s %s%s: %s",
+		line := fmt.Sprintf("geoblock-localdb %s: blocked %s %s%s: %s",
 			g.name, sanitizeForLog(req.Method), sanitizeForLog(req.Host), sanitizeForLog(req.URL.Path), summary)
+		// Strip line breaks from the finished line as well, so no request
+		// value can start a forged log entry. (Explicit ReplaceAll calls are
+		// what CodeQL's go/log-injection check recognizes as sanitizing.)
+		line = strings.ReplaceAll(line, "\n", "")
+		line = strings.ReplaceAll(line, "\r", "")
+		infoLog.Print(line) // #nosec G706 -- sanitized above
 	}
 
 	h := rw.Header()
@@ -624,6 +628,8 @@ func parseInterval(s string) (time.Duration, error) {
 // sanitizeForLog keeps request-controlled text from forging log lines.
 func sanitizeForLog(s string) string {
 	s = truncate(s, 256)
+	s = strings.ReplaceAll(s, "\n", "?")
+	s = strings.ReplaceAll(s, "\r", "?")
 	return strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f {
 			return '?'

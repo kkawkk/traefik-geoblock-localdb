@@ -7,6 +7,12 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      # init/analyze/upload-sarif must always run the same version, or
+      # CodeQL refuses to run; update them together in a single PR.
+      codeql:
+        patterns:
+          - "github/codeql-action*"
 
   - package-ecosystem: gomod
     directory: /
